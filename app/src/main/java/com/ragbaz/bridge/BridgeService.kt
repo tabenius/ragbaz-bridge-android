@@ -16,6 +16,7 @@ import org.json.JSONObject
 /** User-visible owner of the authenticated loopback bridge and validated-network events. */
 class BridgeService : Service() {
     private var server: DebugServer? = null
+    private var mcp: McpServer? = null
     private var up: Boolean? = null
     @Volatile private var observing = true
     private val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -36,6 +37,16 @@ class BridgeService : Service() {
                     val event = store.event(if (online) "network.up" else "network.down",
                         JSONObject().put("validated", online).put("initial", initial.also { initial = false }))
                     server?.publish("event", event)
+                }
+                if (online) BridgeStore(this).use { store ->
+                    val services = store.rows("SELECT uuid FROM services WHERE type='falcon' LIMIT 10")
+                    for (i in 0 until services.length()) {
+                        val id = services.getJSONObject(i).getString("uuid")
+                        val result = try { BridgeRuntime(this).call(JSONObject().put("op", "falcon.sync").put("uuid", id)) }
+                            catch (_: Exception) { JSONObject().put("ok", false) }
+                        store.event("falcon.catalog_sync", JSONObject().put("service_uuid", id)
+                            .put("phone_id", PhoneIdentity.get(this)).put("ok", result.optBoolean("ok")))
+                    }
                 }
             }
         } } catch (_: java.util.concurrent.RejectedExecutionException) { /* service stopped */ }
@@ -59,6 +70,8 @@ class BridgeService : Service() {
             } catch (e: java.io.IOException) { android.util.Log.e("RagbazBridge", "Listener unavailable", e) }
         }
         val cm = getSystemService(ConnectivityManager::class.java)
+        try { mcp = McpServer(this).also { it.start() } }
+        catch (_: Exception) { android.util.Log.e("RagbazBridge", "MCP listener unavailable") }
         if (android.os.Build.VERSION.SDK_INT >= 24) cm.registerDefaultNetworkCallback(callback)
         else cm.registerNetworkCallback(android.net.NetworkRequest.Builder().build(), callback)
         observe()
@@ -71,6 +84,7 @@ class BridgeService : Service() {
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(callback)
         executor.shutdown()
         server?.close()
+        mcp?.close()
         super.onDestroy()
     }
     companion object {

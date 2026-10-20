@@ -1,6 +1,7 @@
 package com.ragbaz.bridge
 
 import android.content.ContentValues
+import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import org.json.JSONObject
@@ -12,7 +13,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
 /** Never return/export plaintext credentials. Service metadata is public only to bridge-authorized callers. */
-class ServiceCredentials(private val store: BridgeStore) {
+class ServiceCredentials(private val store: BridgeStore, private val context: Context) {
     private fun masterKey(): SecretKey = synchronized(keyLock) {
         val keys = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (keys.getKey(ALIAS, null) as? SecretKey) ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
@@ -44,6 +45,11 @@ class ServiceCredentials(private val store: BridgeStore) {
                 if (!exists) { put("uuid", id); put("registered_datetime", store.utc()) }
             }
             if (exists) db.update("services", values, "uuid=?", arrayOf(id)) else db.insertOrThrow("services", null, values)
+            if (exists) {
+                // A replacement key may identify another registered client: never reuse its predecessor's plugin visibility/cache.
+                db.delete("plugins", "service_uuid=?", arrayOf(id)); db.delete("plugin_sync", "service_uuid=?", arrayOf(id))
+                db.delete("plugin_versions", "service_uuid=?", arrayOf(id))
+            }
             db.setTransactionSuccessful()
             return JSONObject().put("ok", true).put("uuid", id).put("url", url).put("type", type)
                 .put("key_stored", true).put("replaced", exists)
@@ -57,6 +63,15 @@ class ServiceCredentials(private val store: BridgeStore) {
         .put("removed", store.writableDatabase.delete("services", "uuid=?", arrayOf(id)) == 1)
 
     fun login(id: String): JSONObject {
+        val response = falconRequest(id, "/api/v0/")
+        val authenticated = response.optBoolean("ok") && response.optJSONObject("response")?.optString("service") == "Falcon"
+        response.remove("response")
+        return response.put("authenticated", authenticated).put("ok", authenticated)
+    }
+
+    fun falconRequest(id: String, path: String, body: JSONObject? = null): JSONObject {
+        require(path in setOf("/api/v0/", "/api/v0/phones/register", "/api/v0/phones/me/services") ||
+            path.startsWith("/api/v0/plugins?") || path.matches(Regex("/api/v0/plugins/[0-9a-f-]{36}/versions/[0-9A-Za-z.+%_-]+"))) { "unsupported Falcon operation" }
         val rows = store.rows("SELECT url,type FROM services WHERE uuid=?", arrayOf(id))
         require(rows.length() == 1) { "unknown service uuid" }
         val row = rows.getJSONObject(0); val url = row.getString("url"); val type = row.getString("type")
@@ -66,24 +81,33 @@ class ServiceCredentials(private val store: BridgeStore) {
         }
         val clear = try { CredentialCrypto.open(masterKey(), encrypted, aad(url, type)) }
             catch (_: Exception) { return JSONObject().put("ok", false).put("error", "credential_unavailable") }
-        return try { falconLogin(id, url, clear.toString(Charsets.UTF_8)) }
+        return try { requestFalcon(id, url, clear.toString(Charsets.UTF_8), path, body) }
             finally { clear.fill(0) }
     }
 
-    private fun falconLogin(id: String, url: String, key: String): JSONObject {
+    private fun requestFalcon(id: String, url: String, key: String, path: String, body: JSONObject?): JSONObject {
         var connection: HttpURLConnection? = null
-        val result = JSONObject().put("uuid", id).put("type", "falcon")
+        val phoneId = PhoneIdentity.get(context)
+        val result = JSONObject().put("uuid", id).put("type", "falcon").put("phone_id", phoneId)
         try {
-            connection = URL("$url/api/v0/").openConnection() as HttpURLConnection
+            connection = URL("$url$path").openConnection() as HttpURLConnection
             connection.instanceFollowRedirects = false // Never forward the credential to redirects.
             connection.connectTimeout = 4000; connection.readTimeout = 2000
             connection.useCaches = false
             connection.setRequestProperty("Authorization", "Bearer $key")
+            connection.setRequestProperty("X-Falcon-Phone-Id", phoneId)
             connection.setRequestProperty("Accept", "application/json")
+            if (body != null) {
+                connection.requestMethod = "POST"; connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json")
+                val bytes = body.toString().toByteArray(Charsets.UTF_8)
+                connection.setFixedLengthStreamingMode(bytes.size)
+                connection.outputStream.use { it.write(bytes) }
+            }
             val started = android.os.SystemClock.elapsedRealtime()
             val status = connection.responseCode
             result.put("http_status", status)
-            if (status != 200) return result.put("ok", false).put("authenticated", false)
+            if (status !in 200..201) return result.put("ok", false)
                 .put("error", if (status in 300..399) "redirect_refused" else "authentication_check_failed")
             val output = java.io.ByteArrayOutputStream()
             connection.inputStream.use { input ->
@@ -96,9 +120,9 @@ class ServiceCredentials(private val store: BridgeStore) {
                     output.write(buffer, 0, size)
                 }
             }
-            val isFalcon = JSONObject(output.toString("UTF-8")).optString("service") == "Falcon"
-            return result.put("ok", isFalcon).put("authenticated", isFalcon)
-                .put("error", if (isFalcon) JSONObject.NULL else "unexpected_service_response")
+            val response = JSONObject(output.toString("UTF-8"))
+            if (response.has("phone_id")) check(response.getString("phone_id") == phoneId)
+            return result.put("ok", true).put("response", response)
         } catch (_: Exception) {
             // Never return exception text, response bodies, headers or the key.
             return result.put("ok", false).put("authenticated", false).put("error", "service_connection_failed")

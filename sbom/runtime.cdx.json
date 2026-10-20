@@ -3,7 +3,7 @@
     "specVersion": "1.6",
     "version": 1,
     "metadata": {
-        "timestamp": "2026-10-20T01:06:15.109077580Z",
+        "timestamp": "2026-10-20T01:59:04.418067052Z",
         "component": {
             "type": "application",
             "bom-ref": "ragbaz-bridge-android",
@@ -12,7 +12,7 @@
             "hashes": [
                 {
                     "alg": "SHA-256",
-                    "content": "13d2bd79c5de2a117fdee0534c1a5944fcd77eee1a1f4fa3beebf4ab4087ca87"
+                    "content": "b12286fb306ed01afe47b2b419d7149590c0bf5e0aa46dfcb5e3cbc840a24139"
                 }
             ],
             "properties": [

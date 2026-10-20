@@ -20,11 +20,29 @@ class BridgeRuntime(private val context: Context) {
         when (request.getString("op")) {
             "service.put" -> {
                 require(privateProvisioning) { "private provisioning required; use the stdin helper" }
-                ServiceCredentials(store).put(request)
+                ServiceCredentials(store, context).put(request)
             }
-            "service.list" -> ServiceCredentials(store).list()
-            "service.remove" -> ServiceCredentials(store).remove(request.getString("uuid"))
-            "service.login" -> ServiceCredentials(store).login(request.getString("uuid"))
+            "service.list" -> ServiceCredentials(store, context).list()
+            "service.remove" -> ServiceCredentials(store, context).remove(request.getString("uuid"))
+            "service.login" -> ServiceCredentials(store, context).login(request.getString("uuid"))
+            "phone.identity" -> JSONObject().put("phone_id", PhoneIdentity.get(context))
+            "tools.list" -> JSONObject().put("phone_id", PhoneIdentity.get(context)).put("tools", BridgeTools(context).catalog())
+            "falcon.sync" -> ServiceCredentials(store, context).falconRequest(request.getString("uuid"),
+                "/api/v0/phones/register", JSONObject().put("phone_id", PhoneIdentity.get(context))
+                    .put("tools", BridgeTools(context).catalog()))
+            "falcon.services" -> ServiceCredentials(store, context).falconRequest(request.getString("uuid"), "/api/v0/phones/me/services")
+            "plugins.list" -> PluginCatalog(context, store).list(request)
+            "plugins.sync" -> PluginCatalog(context, store).sync(request)
+            "plugins.version" -> PluginCatalog(context, store).version(request)
+            "phone.capabilities" -> {
+                val pm = context.packageManager
+                fun granted(permission: String) = pm.checkPermission(permission, context.packageName) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                JSONObject().put("phone_id", PhoneIdentity.get(context)).put("capabilities", JSONObject()
+                    .put("MICROPHONE", JSONObject().put("available", pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_MICROPHONE)).put("granted", granted("android.permission.RECORD_AUDIO")))
+                    .put("CAMERA", JSONObject().put("available", pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY)).put("granted", granted("android.permission.CAMERA")))
+                    .put("STORAGE", JSONObject().put("available", true).put("granted", context.filesDir.canWrite()).put("scope", "app-private"))
+                    .put("NETWORK", JSONObject().put("available", true).put("granted", granted("android.permission.INTERNET"))))
+            }
             "status" -> JSONObject().put("ok", true).put("timezone", TimeZone.getDefault().id)
                 .put("classes", org.json.JSONArray(listOf("file", "model", "download")))
             "schedule.add" -> {
