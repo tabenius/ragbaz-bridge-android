@@ -12,15 +12,22 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 
-class BridgeStore(context: Context) : SQLiteOpenHelper(context, "bridge.db", null, 1) {
+class BridgeStore(context: Context) : SQLiteOpenHelper(context, "bridge.db", null, 2) {
     override fun onConfigure(db: SQLiteDatabase) { db.setForeignKeyConstraintsEnabled(true) }
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE information(uuid TEXT PRIMARY KEY, registered_datetime TEXT NOT NULL, filename TEXT NOT NULL, class TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL)")
         db.execSQL("CREATE TABLE class_data(uuid TEXT NOT NULL REFERENCES information(uuid) ON DELETE CASCADE, class TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(uuid,class))")
         db.execSQL("CREATE TABLE schedules(uuid TEXT PRIMARY KEY, expression TEXT NOT NULL, timezone TEXT NOT NULL, next_ms INTEGER NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', download_id INTEGER, error TEXT)")
         db.execSQL("CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT, registered_datetime TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL)")
+        createServices(db)
     }
-    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) { error("unsupported schema migration") }
+    private fun createServices(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE services(uuid TEXT PRIMARY KEY, url TEXT NOT NULL, type TEXT NOT NULL, registered_datetime TEXT NOT NULL, updated_datetime TEXT NOT NULL, key_ciphertext BLOB NOT NULL, UNIQUE(url,type))")
+    }
+    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
+        check(old == 1 && new == 2) { "unsupported schema migration" }
+        createServices(db)
+    }
     fun utc(): String = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT).apply {
         timeZone = TimeZone.getTimeZone("UTC")
     }.format(Date())

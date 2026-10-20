@@ -16,8 +16,15 @@ import java.util.UUID
 /** Typed operations only: inventory metadata cannot supply executable code or shell commands. */
 class BridgeRuntime(private val context: Context) {
     private val store = BridgeStore(context)
-    fun call(request: JSONObject): JSONObject = store.use {
+    fun call(request: JSONObject, privateProvisioning: Boolean = false): JSONObject = store.use {
         when (request.getString("op")) {
+            "service.put" -> {
+                require(privateProvisioning) { "private provisioning required; use the stdin helper" }
+                ServiceCredentials(store).put(request)
+            }
+            "service.list" -> ServiceCredentials(store).list()
+            "service.remove" -> ServiceCredentials(store).remove(request.getString("uuid"))
+            "service.login" -> ServiceCredentials(store).login(request.getString("uuid"))
             "status" -> JSONObject().put("ok", true).put("timezone", TimeZone.getDefault().id)
                 .put("classes", org.json.JSONArray(listOf("file", "model", "download")))
             "schedule.add" -> {

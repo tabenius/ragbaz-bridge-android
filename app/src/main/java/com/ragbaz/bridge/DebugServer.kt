@@ -174,7 +174,9 @@ class DebugServer(private val keyFile: File, private val port: Int = 8769,
                             send("result", result, seq)
                         }
                         send("receipt", JSONObject().put("kind", message.getString("kind"))
-                            .put("payload", message.getJSONObject("payload"))
+                            // Commands may carry sensitive input. Never echo their payload.
+                            .put("payload", if (message.getString("kind") == "command") JSONObject()
+                                else message.getJSONObject("payload"))
                             .put("received_utc_ns", receivedUtc)
                             .put("received_monotonic_ns", receivedMono), seq)
                     }

@@ -155,6 +155,7 @@ Private `databases/bridge.db` contains:
 * `class_data`: `(uuid,class)` key, JSON metadata, FK to the information piece.
 * `schedules`: durable schedule definition, timezone, due time and submission state.
 * `events`: ordered event IDs, UTC datetime, kind and JSON payload; last 10,000 retained.
+* `services` (schema v2): origin/type/UUID metadata and Keystore-encrypted credentials; never returned by inventory APIs.
 
 Operations:
 
@@ -193,6 +194,87 @@ python3 scripts/smoke-runtime.py --serial SERIAL
 
 The second command deliberately writes synthetic test metadata/events and adds
 then cancels future test schedules. It does not toggle radios or send messages.
+
+### Service credentials and login
+
+The bridge accepts a tuple **(URL, API key, service type)** through the typed
+`service.put` operation. For example, `falcon.ragbaz.cc` normalizes to the origin
+`https://falcon.ragbaz.cc`, with type `falcon`. Initial service metadata has its
+own stable UUID; the same normalized URL/type replaces its key rather than
+creating a duplicate. URLs must be HTTPS origins on port 443, not paths,
+query strings, fragments or embedded usernames/passwords.
+
+Provision from a private local key file (only the filename enters argv):
+
+```sh
+python3 scripts/provision-service.py --serial SERIAL \
+  --url falcon.ragbaz.cc --type falcon \
+  --key-file "$HOME/.config/ragbaz/falcon/api-token" --login
+```
+
+Omit `--key-file` for a non-echoing prompt. The equivalent API input is:
+
+```json
+{"op":"service.put","url":"falcon.ragbaz.cc","key":"<secret>","type":"falcon"}
+```
+
+Send that JSON through `scripts/bridge.py --serial SERIAL --stdin`, **not as a
+shell argument**. The helper sends secret-bearing JSON via adb stdin to a mode
+0600 app-private request file, broadcasts only its UUID, and removes the file
+after use/failure. The receiver consumes/deletes it before storing the key.
+No key value is included in receipts, SQLite metadata, inventory or events.
+
+The current debug protocol authenticates/MACs messages but **does not encrypt
+them**. Therefore `service.put` is refused on that TCP transport and on ordinary
+inline-broadcast requests; the private adb provisioning path is required for
+now. Command receipts no longer echo any command payload. Use trusted USB adb
+or properly secured wireless debugging, not legacy unauthenticated adb TCP.
+Provisioning requires the debug app's `run-as`; release remote provisioning
+needs a separately designed encrypted/authenticated transport.
+
+Other operations contain no key and work through the normal authorized APIs:
+
+```json
+{"op":"service.list"}
+{"op":"service.login","uuid":"SERVICE-UUID"}
+{"op":"service.remove","uuid":"SERVICE-UUID"}
+```
+
+`service.list` returns only UUID, origin, service type and registration/update
+times. There is **no key-export/read endpoint**. `service.remove` removes the
+encrypted entry, not any remote service/account data. Secrets live in a
+dedicated `services` SQLite table (schema v2; migration preserves previous
+inventory/schedules/events), encrypted with AES-256-GCM using an Android
+Keystore key. Origin and service type are authenticated as associated data.
+The master key is non-exportable through the application API; hardware backing
+depends on the phone. Encryption is tested for tampering, wrong keys, origin
+swaps and fresh nonces. Backup is disabled. Reinstallation, key invalidation or
+lost app data can require re-provisioning; ciphertext copied to another device
+is not a usable credential backup.
+
+Background operation deliberately does not require a fresh biometric/unlock
+prompt per API call. This protects stored files, **not** a compromised running
+app, root or a trusted debugger; the current APK is debuggable. Plaintext exists
+briefly in memory and the private staging file during provisioning. Temporary
+byte buffers are cleared where practical, but JVM Strings cannot be securely
+erased. Never place credentials in the generic information/class metadata store.
+
+The first login adapter is **Falcon bearer authentication**: it calls the stored
+origin's `/api/v0/` over normal certificate-validated HTTPS, with
+`Authorization: Bearer <stored key>`, and checks HTTP 200 plus Falcon's service
+identifier. Redirects are refused (no key forwarding); response size and time
+are bounded. Results expose only UUID/type, HTTP status and authenticated/error
+state, never raw response bodies or exception text. Other service types can
+already store keys, but login reports an unsupported adapter until implemented.
+OAuth/browser login, refresh tokens, cookies and arbitrary authenticated file
+operations are **not** implemented by this first credential-store slice.
+
+Tests:
+
+```sh
+python3 -m unittest discover -s scripts -p test_bridge.py
+JAVA_HOME=/path/to/jdk-21 ANDROID_HOME=/path/to/sdk ./gradlew :app:testDebugUnitTest
+```
 
 ### Local LLM integration direction
 

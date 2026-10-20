@@ -98,12 +98,21 @@ class RuntimeReceiver : BroadcastReceiver() {
         val pending = goAsync()
         Thread {
             try {
-                val raw = intent.getStringExtra("request") ?: "{}"
+                val privateId = intent.getStringExtra("request_file")
+                val raw = if (privateId != null) {
+                    require(java.util.UUID.fromString(privateId).toString() == privateId)
+                    val source = java.io.File(context.filesDir, "requests/$privateId.json")
+                    try {
+                        require(source.length() in 1..32768)
+                        source.readText()
+                    } finally { check(source.delete() || !source.exists()) { "private request cleanup failed" } }
+                } else intent.getStringExtra("request") ?: "{}"
                 require(raw.length <= 32768)
                 val request = JSONObject(raw)
                 val requestId = request.getString("request_id")
                 require(java.util.UUID.fromString(requestId).toString() == requestId)
-                val result = try { BridgeRuntime(context).call(request) }
+                if (privateId != null) require(requestId == privateId)
+                val result = try { BridgeRuntime(context).call(request, privateProvisioning = privateId != null) }
                     catch (e: Exception) { JSONObject().put("ok", false).put("error", e.message) }
                 result.put("request_id", request.optString("request_id"))
                 val receipts = java.io.File(context.filesDir, "receipts").apply { mkdirs() }
@@ -116,7 +125,8 @@ class RuntimeReceiver : BroadcastReceiver() {
                 try { output.write(result.toString().toByteArray()); atomic.finishWrite(output) }
                 catch (e: Exception) { atomic.failWrite(output); throw e }
             } catch (e: Exception) {
-                android.util.Log.w("RagbazBridge", "Rejected malformed runtime request", e)
+                // Parse errors can contain source JSON. Never log the exception/body.
+                android.util.Log.w("RagbazBridge", "Rejected malformed runtime request")
             } finally { pending.finish() }
         }.start()
     }
