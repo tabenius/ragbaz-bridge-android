@@ -13,3 +13,5 @@ local.properties
 *.key
 *.pem
 *.private.*
+__pycache__/
+*.pyc

@@ -75,7 +75,7 @@ adb shell am broadcast -a com.ragbaz.bridge.SEND_SMS --es to "+46762868969" --es
 ## Indra debug link
 
 The debug application opens a full-duplex JSON-lines listener on
-`127.0.0.1:8769` while `MainActivity` exists. Start the activity, use
+`127.0.0.1:8769` while the user-visible `BridgeService` runs. Start the activity once, use
 `python3 -m debug.pair --serial SERIAL` from Indra to provision a per-pair key,
 then use `adb forward tcp:8769 tcp:8769`, and run `python3 -m debug` from the Indra
 checkout. The protocol is documented in `indra/docs/android-debug-link.md`.
@@ -91,3 +91,135 @@ All frames have direction-separated session MACs and increasing sequences.
 Unpaired/wrong-key peers and forged frames are disconnected. No unauthenticated
 fallback is provided. `python3 -m debug --heartbeat` measures latency and clock
 offset relative to the host and an NTP reference without changing either clock.
+
+## Autonomous runtime
+
+The foreground service owns the listener independently of the activity. Android
+13 starts it on boot (after first unlock) and package replacement. Persisted
+JobScheduler work is restored as well. The app must have been launched once;
+force-stop, Samsung sleeping-app policy and battery restrictions can prevent
+startup. A physical reboot has **not** been verified. Android 15+ does not
+boot-start this `dataSync` foreground service; a new service/lifecycle design is
+needed there rather than bypassing platform restrictions. Fresh installation
+still needs one user launch. Release APKs do not open the debug TCP listener.
+
+Run typed operations through the existing mutually authenticated JSON link with
+`kind: "command"` and an operation object as `payload` (a correlated `result`
+precedes the receipt), or through the shell-only helper:
+
+```sh
+python3 scripts/bridge.py --serial SERIAL '{"op":"status"}'
+python3 scripts/bridge.py --serial SERIAL '{"op":"schedule.add","when":"now","command":{"op":"download","url":"https://example.org/model.gguf","filename":"model.gguf"}}'
+python3 scripts/bridge.py --serial SERIAL '{"op":"schedule.list"}'
+python3 scripts/bridge.py --serial SERIAL '{"op":"schedule.cancel","uuid":"SCHEDULE-UUID"}'
+```
+
+The explicit `RuntimeReceiver` requires `android.permission.DUMP`: adb shell is
+authorized, ordinary apps are not. The helper quotes the entire remote argv,
+uses per-request UUID receipts and reads them with debug-only `run-as`. Receipts
+expire after one day when the next request arrives. No arbitrary shell commands,
+SQL, class names as code, or executable downloads are dispatched.
+
+### Schedule suggestions
+
+* `now`: enqueue as soon as JobScheduler permits.
+* `19:50`: **one-shot**, next 19:50 in the specified timezone (phone default if omitted).
+* `50 19 * * *`: daily 19:50.
+* `*/15 9-17 * * 1-5`: every 15 minutes during weekday working hours.
+* `0 3 * * 0`: Sunday 03:00; use `"allow_metered":false` for large downloads.
+
+Set `"timezone":"Europe/Stockholm"` explicitly for schedules that should not
+follow travel. Five-field cron supports wildcards, numeric lists/ranges/steps,
+Sunday 0/7, and cron's day-of-month/day-of-week OR rule. DST is timezone-aware;
+cron skips nonexistent minutes and can run twice in repeated hours. `HH:mm`
+uses Android Calendar's resolution for ambiguous/nonexistent times.
+
+These are **inexact**, battery-aware jobs, not guaranteed exact alarms. Past-due
+work runs once after recovery; missed cron occurrences are coalesced, not replayed.
+Cron retains one schedule UUID, with a separate information UUID per occurrence.
+Cancellation stops future submissions, **not already-enqueued downloads**.
+Only `download` commands are implemented. HTTPS and safe basename destinations
+are required; downloads stay in app external files and are never installed or
+executed automatically. DownloadManager handles retries/network changes and
+continues after bridge process death. Metered and roaming access default off;
+`allow_metered:true` is explicit opt-in. Submission is not completion: use the
+download class procedure below. `submitting` after a crash is ambiguous and
+requires inspection rather than automatic duplicate enqueue. Recurring schedules
+can overlap slow downloads; no deduplication/content quota is implemented yet.
+
+### SQLite information, classes and events
+
+Private `databases/bridge.db` contains:
+
+* `information`: UUID, UTC registered datetime, filename, class, title, description.
+* `class_data`: `(uuid,class)` key, JSON metadata, FK to the information piece.
+* `schedules`: durable schedule definition, timezone, due time and submission state.
+* `events`: ordered event IDs, UTC datetime, kind and JSON payload; last 10,000 retained.
+
+Operations:
+
+```json
+{"op":"inventory.register","information":{"class":"file","filename":"note.txt","title":"A note","description":"Context"}}
+{"op":"inventory.list"}
+{"op":"class.call","uuid":"INFORMATION-UUID","procedure":"annotate","class":"model","data":{"quantization":"Q4_K_M"}}
+{"op":"class.call","uuid":"INFORMATION-UUID","procedure":"describe"}
+{"op":"class.call","uuid":"DOWNLOAD-INFORMATION-UUID","procedure":"download.status"}
+{"op":"event.list","after":0}
+{"op":"event.receive","kind":"external.example","payload":{"source":"trusted-client"}}
+```
+
+Initial classes are `file`, `model`, `download`. `annotate` attaches namespaced
+metadata classes without changing the UUID; `describe` reads all attached data;
+`download.status` dispatches only for an attached download class and queries
+DownloadManager (1=pending, 2=running, 4=paused, 8=success, 16=failed). New
+executable procedures must be explicitly added to the Kotlin registry, not
+downloaded from a class record. Existing UUID registration refuses overwrite.
+
+The service observes validated **default-network** changes (`network.up` and
+`network.down`), not mere Wi-Fi association. Initial observation has
+`payload.initial:true`; it is not proof of an observed transition. Events are
+persisted and network events are also published to authenticated debug clients.
+`event.list` provides bounded replay; clients must detect gaps after retention.
+External inputs must use `external.*`, so they cannot spoof network events.
+Events received while the service is stopped cannot be reconstructed. Down/up
+transitions have not been tested by disrupting the live host connection.
+
+Checks:
+
+```sh
+JAVA_HOME=/path/to/jdk-21 ANDROID_HOME=/path/to/sdk ./gradlew :app:testDebugUnitTest :app:assembleDebug
+python3 scripts/smoke-runtime.py --serial SERIAL
+```
+
+The second command deliberately writes synthetic test metadata/events and adds
+then cancels future test schedules. It does not toggle radios or send messages.
+
+### Local LLM integration direction
+
+Prefer a native Android `llama.cpp` runtime for an unrooted arm64 phone. Official
+Ollama Linux arm64 archives require a compatible **glibc Linux userspace**;
+they are not native Android/Bionic APKs. A Termux/proot Debian setup is an
+alternative, with overhead and additional lifecycle work. Do not run the Linux
+installer as though Android were a systemd host. Upstream:
+[llama.cpp Android docs](https://github.com/ggml-org/llama.cpp/blob/master/docs/android.md),
+[Ollama releases](https://github.com/ollama/ollama/releases).
+
+Recommended next bounded slice (design, **not implemented bridge operations**):
+
+1. Own an NDK/JNI engine inside the foreground service; expose allowlisted
+   `model.load(uuid)`, `model.unload`, `model.status`, `llm.chat`, `llm.cancel`.
+   Resolve only verified inventory files; one loaded model and bounded queue/context.
+2. Start small: 1.5B Q4_K_M, 1–2K context, four CPU threads. Measure temperature,
+   memory and battery; unload on memory/thermal pressure and idle timeout.
+3. If keeping an external server, bind `127.0.0.1` only, require a per-pair API
+   key, and never expose unauthenticated Ollama/llama-server to tethering clients.
+   Android app SELinux cannot simply execute adb's `/data/local/tmp` programs;
+   the tested adb-launched CLI is not app-owned lifecycle integration.
+4. Use an explicit backend policy: `local_only` (default), `online_only`, or
+   `prefer_local` with **separate consent** for cloud fallback. A network.up event
+   changes availability, not permission to send prompts. Never silently retry
+   sensitive input online. Keep API keys in Keystore-backed private storage.
+5. Normalize local/Ollama/OpenAI-compatible replies at the bridge boundary and
+   audit backend/model, latency and errors without logging prompts by default.
+   For Ollama, `keep_alive:0` unloads after a request; native JNI should release
+   context/model handles explicitly.

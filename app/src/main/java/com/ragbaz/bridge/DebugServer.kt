@@ -17,8 +17,9 @@ import java.security.SecureRandom
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
-/** Debug-only, activity-scoped loopback link. Use adb forward, never mesh relays. */
-class DebugServer(private val keyFile: File, private val port: Int = 8769) : AutoCloseable {
+/** Debug-only, service-scoped loopback link. Use adb forward, never mesh relays. */
+class DebugServer(private val keyFile: File, private val port: Int = 8769,
+                  private val handler: ((JSONObject) -> JSONObject)? = null) : AutoCloseable {
     @Volatile private var running = false
     private var listener: ServerSocket? = null
     private var acceptThread: Thread? = null
@@ -167,6 +168,11 @@ class DebugServer(private val keyFile: File, private val port: Int = 8769) : Aut
                         require(message.getLong("utc_ns") >= 0 && message.getLong("monotonic_ns") >= 0)
                         val receivedUtc = System.currentTimeMillis() * 1_000_000L
                         val receivedMono = SystemClock.elapsedRealtimeNanos()
+                        if (message.getString("kind") == "command" && handler != null) {
+                            val result = try { handler.invoke(message.getJSONObject("payload")) }
+                                catch (e: Exception) { JSONObject().put("ok", false).put("error", e.message) }
+                            send("result", result, seq)
+                        }
                         send("receipt", JSONObject().put("kind", message.getString("kind"))
                             .put("payload", message.getJSONObject("payload"))
                             .put("received_utc_ns", receivedUtc)
