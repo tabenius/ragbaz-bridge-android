@@ -34,7 +34,7 @@ class BridgeRuntime(private val context: Context) {
             "plugins.list" -> PluginCatalog(context, store).list(request)
             "plugins.sync" -> PluginCatalog(context, store).sync(request)
             "plugins.version" -> PluginCatalog(context, store).version(request)
-            "phone.capabilities" -> {
+            "phone.capabilities", "unit.capabilities" -> {
                 val pm = context.packageManager
                 fun granted(permission: String) = pm.checkPermission(permission, context.packageName) == android.content.pm.PackageManager.PERMISSION_GRANTED
                 JSONObject().put("phone_id", PhoneIdentity.get(context)).put("capabilities", JSONObject()

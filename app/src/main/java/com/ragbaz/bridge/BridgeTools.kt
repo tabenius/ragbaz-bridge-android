@@ -23,7 +23,8 @@ class BridgeTools(private val execute: (JSONObject) -> JSONObject) {
         Tool("bridge_list_plugins", "plugins.list", "Read up to 100 cached active plugin UUIDs/slugs for a service. No plugin code is executed.", "uuid"),
         Tool("falcon_sync_plugins", "plugins.sync", "Sync one page of unlocked plugin/version metadata using the saved datetime/cursor; repeat while has_more is true.", "uuid", remote = true, readOnly = false),
         Tool("falcon_get_plugin_version", "plugins.version", "Fetch latest, latest-1, latest-2 or an exact retained plugin manifest. Declared dependencies/capabilities do not install code or grant permissions.", "uuid", remote = true),
-        Tool("bridge_get_capabilities", "phone.capabilities", "Read device capability availability and granted app permissions, including app-private storage scope.")
+        Tool("bridge_get_capabilities", "unit.capabilities", "Read unit capability availability and granted app permissions, including app-private storage scope (alias)."),
+        Tool("bridge_get_unit_capabilities", "unit.capabilities", "Read unit capability availability and granted app permissions, including app-private storage scope.")
     )
 
     fun catalog(): JSONArray = JSONArray().also { result ->
