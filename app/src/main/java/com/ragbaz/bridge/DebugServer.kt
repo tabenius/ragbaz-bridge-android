@@ -17,13 +17,14 @@ import java.security.SecureRandom
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
-/** Debug-only, activity-scoped loopback link. Use adb forward, never mesh relays. */
-class DebugServer(private val keyFile: File, private val port: Int = 8769) : AutoCloseable {
+/** Debug-only, service-scoped loopback link. Use adb forward, never mesh relays. */
+class DebugServer(private val keyFile: File, private val port: Int = 8769,
+                  private val handler: ((JSONObject) -> JSONObject)? = null) : AutoCloseable {
     private companion object { const val MAX_CONNECTIONS = 4 }
     @Volatile private var running = false
     private var listener: ServerSocket? = null
     private var acceptThread: Thread? = null
-    private val connections = java.util.concurrent.ConcurrentHashMap.newKeySet<Connection>()
+    private val connections = java.util.concurrent.CopyOnWriteArraySet<Connection>()
 
     @Synchronized fun start() {
         if (running) return
@@ -45,7 +46,7 @@ class DebugServer(private val keyFile: File, private val port: Int = 8769) : Aut
                     thread(name = "ragbaz-debug-auth", isDaemon = true) { connection.start() }
                 }
             } catch (_: java.io.IOException) {
-                // Closing the listener interrupts accept during activity shutdown.
+                // Closing the listener interrupts accept during service shutdown.
             }
         }
     }
@@ -157,7 +158,7 @@ class DebugServer(private val keyFile: File, private val port: Int = 8769) : Aut
                 }
             }
             send("hello", JSONObject().put("protocol", "ragbaz.debug/1"))
-            timer.scheduleAtFixedRate({ send("heartbeat", JSONObject()) }, 1, 1, TimeUnit.SECONDS)
+            timer.scheduleWithFixedDelay({ send("heartbeat", JSONObject()) }, 1, 1, TimeUnit.SECONDS)
             thread(name = "ragbaz-debug-read", isDaemon = true) {
                 try {
                     val input = socket.getInputStream()
@@ -176,8 +177,15 @@ class DebugServer(private val keyFile: File, private val port: Int = 8769) : Aut
                         require(message.getLong("utc_ns") >= 0 && message.getLong("monotonic_ns") >= 0)
                         val receivedUtc = System.currentTimeMillis() * 1_000_000L
                         val receivedMono = SystemClock.elapsedRealtimeNanos()
+                        if (message.getString("kind") == "command" && handler != null) {
+                            val result = try { handler.invoke(message.getJSONObject("payload")) }
+                                catch (e: Exception) { JSONObject().put("ok", false).put("error", e.message) }
+                            send("result", result, seq)
+                        }
                         send("receipt", JSONObject().put("kind", message.getString("kind"))
-                            .put("payload", message.getJSONObject("payload"))
+                            // Commands may carry sensitive input. Never echo their payload.
+                            .put("payload", if (message.getString("kind") == "command") JSONObject()
+                                else message.getJSONObject("payload"))
                             .put("received_utc_ns", receivedUtc)
                             .put("received_monotonic_ns", receivedMono), seq)
                     }

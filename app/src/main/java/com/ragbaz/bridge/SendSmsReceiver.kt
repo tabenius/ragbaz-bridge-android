@@ -33,10 +33,18 @@ class SendSmsReceiver : BroadcastReceiver() {
                 return
             }
             val smsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val subscriptionManager = context.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE) as SubscriptionManager
                 val subId = if (slot >= 0) {
-                    val subs = subscriptionManager.activeSubscriptionInfoList
-                    subs?.firstOrNull { it.simSlotIndex == slot }?.subscriptionId ?: SmsManager.getDefaultSmsSubscriptionId()
+                    // Resolve only the requested slot. Listing every subscription would
+                    // require READ_PHONE_STATE, which this bridge does not request.
+                    val selected = if (Build.VERSION.SDK_INT >= 34) SubscriptionManager.getSubscriptionId(slot)
+                        else context.getSystemService(SubscriptionManager::class.java)
+                            .getSubscriptionIds(slot)?.firstOrNull()
+                    if (selected == null || !SubscriptionManager.isValidSubscriptionId(selected)) {
+                        result.put("reason", "invalid_slot")
+                        writeReceipt(context, result)
+                        return
+                    }
+                    selected
                 } else {
                     SmsManager.getDefaultSmsSubscriptionId()
                 }

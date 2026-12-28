@@ -3,7 +3,7 @@
     "specVersion": "1.6",
     "version": 1,
     "metadata": {
-        "timestamp": "2026-10-12T09:31:59.774720937Z",
+        "timestamp": "2026-12-28T03:01:33.818676582Z",
         "component": {
             "type": "application",
             "bom-ref": "ragbaz-bridge-android",
@@ -12,7 +12,7 @@
             "hashes": [
                 {
                     "alg": "SHA-256",
-                    "content": "60c7504f7a997a82cd43574834b0e75a6831209f80031c84747007e6eaec3b72"
+                    "content": "e0ba5803461165fabe1c955237cfd4577114b4db7cb23ac8c6faad43fd97ed77"
                 }
             ],
             "properties": [
@@ -4444,7 +4444,7 @@
                     "value": "Debian"
                 }
             ],
-            "version": "21.0.12.1"
+            "version": "21.0.13.1"
         }
     ],
     "dependencies": [
